@@ -7,6 +7,7 @@
 'Memo       : 
 'Issue      : 2025/02/13  Rev 0.00    Daehee.Kim       New Release
 '           : 2026/10/26  Rev 0.02    YSH              바코드 분배 프로그램(Barcode_Router) COM 연동, 신규 설비(TOS9301+TOS9320×3) 대응   'Ver0.02 YSH ADD
+'           : 2026/11/16  Rev 0.02    YSH              Router 연동 방식 통일 - 바코드 COM 을 FAM3_MAIN_HIPOT 와 같은 방법으로 읽어 열고 받음, END 회신 (공통 규약 Rev 14)   'Ver0.02 YSH ADD
 
 '==========================================================
 
@@ -76,13 +77,15 @@ Public Class frmMain
     Dim mInspectionSpec As String = ""
     Dim mInspectionMeasure As String = ""
     Dim mPLASMABarcode As String
+    '----------------------------- Ver0.02 YSH ADD Start -----------------------------------
+    ' 바코드 COM (FAM3_MAIN_HIPOT 와 같은 변수) - Barcode_Router 연동 공통 규약 Rev 14
+    Dim cBcd As cls101_ComRS232C
+    Dim mBarCode As Boolean = False
+    Dim mDelim As String = ""
+    Dim mPort As String = ""
+    Dim mSetting As String = ""
+    '----------------------------- Ver0.02 YSH ADD End -------------------------------------
     Private myLbTestItem() As System.Windows.Forms.Label
-
-    '----------------------------- Ver0.02 YSH ADD Start --------------------------------
-    ' 바코드 분배 프로그램(Barcode_Router) 연동 - 수신 COM / 창 앞으로 / END 회신은 Class\clsRouterLink.vb
-    ' (md Rev 3 6-2항, 7-7~7-10항 / 구조설계 A8-02 ~ A8-07)
-    Private WithEvents cRouter As clsRouterLink
-    '----------------------------- Ver0.02 YSH ADD End ----------------------------------
 
     '----------------------------- Ver 0.01 KDH ADD Start --------------------------------
     Public Property TEST_MEASURE() As String
@@ -142,6 +145,57 @@ Public Class frmMain
             MessageBox.Show("이 프로그램은 이미 시작하고 있습니다", "Application start NG", MessageBoxButtons.OK, MessageBoxIcon.Error)
             End
         End If
+
+        '----------------------------- Ver0.02 YSH ADD Start -----------------------------------
+        ' 바코드 COM 을 연다 - FAM3_MAIN_HIPOT frmMain_Load (163 ~ 206행) 와 같은 내용 (EquipmentSetting.mdb > tblEquipmentSetting > BarcodeReaderPort / BarcodeReaderSetting)
+        ' COM 이 잡혀 있으면 정상, 잡혀 있지 않으면 FAM3 와 같이 오류 (공통 규약 Rev 14)
+        'Read of BarcodeReader Equipment No. ====================================================================
+        Try
+            dbName = mAppPath & "Files\EquipmentSetting.mdb"
+            tbName = "tblEquipmentSetting"
+
+            cADO = New cls010_MDB_Operation
+
+            cADO.DB_PATH = dbName
+            cADO.TB_NAME = tbName
+
+            sSQL = "SELECT " & "BarcodeReaderPort , BarcodeReaderSetting" & " FROM " & tbName
+            cADO.DB_SQL = sSQL
+
+            Call cADO.DB_READ_JET(fName, sData)
+
+            fCount = cADO.DB_FIELD_COUNT
+            rCount = cADO.DB_RECORD_COUNT
+
+        Catch ex As Exception
+            mErrorComment = cADO.ERR_COMMENT
+            If mErrorComment = "" Then mErrorComment = ex.ToString()
+            Call Me.SysLogWrite(True, "バーコードリーダー：" & mErrorComment)
+
+        Finally
+            cADO = Nothing
+
+        End Try
+
+        If rCount <> 0 Then
+
+            If mErrorComment <> "" Then Exit Sub
+            Dim BarSetting() As String = Split(sData(1), "-")
+
+            cBcd = New cls101_ComRS232C
+            cBcd.TERMINAL_CHAR = vbCr : mDelim = vbCr
+            cBcd.RS_COMM = Me.SerialPort1 : cBcd.PORT = sData(0) : mPort = sData(0)
+            cBcd.SETTING = BarSetting(0) & "," & BarSetting(1) & "," & BarSetting(2) & "," & BarSetting(3)
+            mSetting = BarSetting(0) & "," & BarSetting(1) & "," & BarSetting(2) & "," & BarSetting(3)
+            mBarCode = True
+
+            cBcd.PortSetup()
+
+        Else
+            TextBox_BarCode.Text = ""
+
+        End If
+        '----------------------------- Ver0.02 YSH ADD End -------------------------------------
 
         'Make of System Log =======================================================================
         MakeSystemLog()
@@ -261,11 +315,7 @@ Public Class frmMain
         'Reset =====================================
         PLC_RUN("192.168.1.2", "01" & "BWRY" & "201" & ",016," & "0000000000000000")
 
-        '----------------------------- Ver0.02 YSH ADD Start --------------------------------
-        ' Router 수신 COM 열기 (md Rev 3 6-2항, 7-10항 / 구조설계 A8-04) - BarcodeReaderPort 공란이면 HID 만
-        cRouter = New clsRouterLink(Me, mAppPath)
-        Call cRouter.Open()
-        '----------------------------- Ver0.02 YSH ADD End ----------------------------------
+        'Call clsRouterLink.Start(Me, TextBox_BarCode, AddressOf TextBox_BarCode_keydown, mAppPath & "Files\", Sub(m) SysLogWrite(True, m))     'Ver0.02 YSH DEL : 연동 방식 통일 (공통 규약 Rev 14) - 바코드 COM 은 위 Load 앞부분에서 열고, END 는 SerialPort1_DataReceived 에서 회신
 
     End Sub
     Private Sub frmMain_Shown(sender As Object, e As EventArgs) Handles MyBase.Shown
@@ -278,26 +328,69 @@ Public Class frmMain
     Private Sub frmMain_Closed(ByVal sender As Object, ByVal e As System.EventArgs) Handles MyBase.Closed
 
         PLC_RUN("192.168.1.2", "01" & "BWRY" & "201" & ",016," & "0000000000000000")
-
-        '----------------------------- Ver0.02 YSH ADD Start --------------------------------
-        ' Router 수신 COM 닫기 (구조설계 A8-07)
-        If cRouter IsNot Nothing Then cRouter.Close()
-        '----------------------------- Ver0.02 YSH ADD End ----------------------------------
+        cBcd.PortClose()      'Ver0.02 YSH ADD : 바코드 COM 닫기 (FAM3_MAIN_HIPOT 와 같음)
 
     End Sub
 
-    '----------------------------- Ver0.02 YSH ADD Start --------------------------------
-    Private Sub cRouter_BarcodeReceived(ByVal sBarcode As String) Handles cRouter.BarcodeReceived
-        '==========================================================================================
-        'Function : Barcode_Router 로 받은 바코드 처리 (md Rev 3 7-8항 / 구조설계 A8-05)
-        'Remarks  : 기존 HID 입력(Enter)과 같은 처리를 하도록 TextBox_BarCode_keydown 을 그대로 호출한다
-        '           (8자리 = 작업자 갱신, 그 외 = Execution → 결과 지움)
-        '           창을 앞으로 / 오류 표시 / END 회신은 clsRouterLink 가 한다
-        '==========================================================================================
-        TextBox_BarCode.Text = sBarcode
-        Call TextBox_BarCode_keydown(TextBox_BarCode, New KeyEventArgs(Keys.Return))
+    '----------------------------- Ver0.02 YSH ADD Start -----------------------------------
+    ' 바코드 COM 수신 : FAM3_MAIN_HIPOT 의 SerialPort1_DataReceived / BeginningProcess / DataWriteProcess 와 같은 내용
+    ' 다른 점 1 곳 : 받은 바코드의 처리를 A8 원래 처리 (TextBox_BarCode_keydown 의 Enter) 로 넘긴다 (FAM3 는 TextChanged)
+    ' 검사 / 결과 지움이 끝나면 "END + CR" 을 Barcode_Router 로 회신 (Files\RouterLink.mdb RouterLink = No 면 아무것도 안 함, 공통 규약 Rev 14)
+    Private Delegate Sub COM_Recieve()
+    ''==========================================================================================
+    ''Function : COM recieve event
+    ''Remarks  :
+    ''==========================================================================================
+    Private Sub SerialPort1_DataReceived(ByVal sender As Object, ByVal e As System.IO.Ports.SerialDataReceivedEventArgs) Handles SerialPort1.DataReceived
+
+        Try
+            Me.Invoke(New COM_Recieve(AddressOf BeginningProcess), New Object() {})
+        Catch
+
+        Finally
+
+        End Try
+
+        cBcd.PortClose()
+
+        Try
+            TextBox_BarCode.Invoke(New COM_Recieve(AddressOf DataWriteProcess), New Object() {})
+        Catch
+
+        Finally
+
+        End Try
+
+        cBcd.PortSetup()
+
+        Call clsRouterLink.SendEnd(Me.SerialPort1, mAppPath & "Files\", Sub(m) SysLogWrite(True, m))
+
     End Sub
-    '----------------------------- Ver0.02 YSH ADD End ----------------------------------
+
+    Private Sub BeginningProcess()
+        '==========================================================================================
+        'Function : Beginning process of inspection
+        'Remarks  :
+        '==========================================================================================
+
+        Try
+            Call cBcd.FuncRecvCmd()
+            mPLASMABarcode = cBcd.RECEIVE_DATA
+
+        Catch oExcept As Exception
+            mErrorComment = cBcd.ERR_COMMENT : If mErrorComment = "" Then oExcept.ToString()
+
+        End Try
+
+    End Sub
+
+    Private Sub DataWriteProcess()
+
+        TextBox_BarCode.Text = mPLASMABarcode
+        Call TextBox_BarCode_keydown(TextBox_BarCode, New KeyEventArgs(Keys.Return))     'A8 원래 처리 (Enter) 를 그대로 부른다
+
+    End Sub
+    '----------------------------- Ver0.02 YSH ADD End -------------------------------------
 
     Private Sub MakeSystemLog()
         '==============================================================================================================
